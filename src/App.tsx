@@ -6,12 +6,22 @@ import { MerchantDashboardView } from './components/MerchantDashboardView.tsx';
 import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 import { DeveloperDocsView } from './components/DeveloperDocsView.tsx';
 
+function resolveInitialPath(): string {
+  const path = window.location.pathname || '/';
+  const host = window.location.hostname.toLowerCase();
+  if (path === '/') {
+    if (host.startsWith('pay.')) return '/merchant';
+    if (host.startsWith('docs.')) return '/docs';
+  }
+  return path;
+}
+
 function GatewayShell() {
   const { firebaseUser, signInWithGoogle, logout } = useAuth();
-  const [pathname, setPathname] = useState(() => window.location.pathname);
+  const [pathname, setPathname] = useState(resolveInitialPath);
 
   useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname);
+    const onPop = () => setPathname(window.location.pathname || '/');
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -29,10 +39,18 @@ function GatewayShell() {
     return <HostedCheckoutView token={token} onNavigate={navigate} />;
   }
 
+  const host = window.location.hostname.toLowerCase();
+  if (host.startsWith('checkout.') && pathname.length > 1) {
+    const token = pathname.replace(/^\/+/, '').split('/')[0];
+    if (token.startsWith('cs_tok_')) {
+      return <HostedCheckoutView token={token} onNavigate={navigate} />;
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
           <button
             onClick={() => navigate('/')}
@@ -110,13 +128,13 @@ function GatewayShell() {
           <section className="max-w-7xl mx-auto px-6 pt-16 pb-14 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-7 space-y-6">
               <p className="text-xs font-medium text-emerald-700 tracking-wide">
-                Independent Payment Gateway Infrastructure · Bangladesh BDT
+                Non-Custodial Payment Automation & Verification · banglaxpress.store
               </p>
               <h1 className="text-4xl lg:text-5xl font-bold text-slate-900 tracking-tight leading-[1.12]">
-                Programmable payment orchestration built for BanglaQR and local commerce.
+                Independent payment orchestration for bKash, Nagad, Rocket, BanglaQR, and bank transfers.
               </h1>
               <p className="text-base text-slate-600 leading-relaxed max-w-2xl">
-                BanglaXpress PAY separates core transaction ledger integrity from provider-specific adapters. Issue SHA-256 hashed merchant credentials, enforce domain allowlists, verify settlements server-side, and test BanglaQR flows in an isolated sandbox.
+                BanglaXpress PAY routes customers directly to your configured receiving accounts, captures TrxIDs on hosted checkout, verifies settlements via authorized officer review or official provider APIs, and notifies your websites with HMAC-SHA256 signed webhooks.
               </p>
               <div className="flex flex-wrap items-center gap-4 pt-2">
                 <button
@@ -130,26 +148,26 @@ function GatewayShell() {
                   onClick={() => navigate('/docs')}
                   className="px-5 py-3 text-sm font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
                 >
-                  Explore OpenAPI 3.1 Spec
+                  Explore Developer Docs & SDKs
                 </button>
               </div>
             </div>
 
             <div className="lg:col-span-5 bg-slate-900 text-slate-100 rounded-xl p-6 space-y-4 border border-slate-800">
               <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-3">
-                <span className="font-mono">POST /api/v1/payments</span>
-                <span>Sandbox Contract</span>
+                <span className="font-mono">POST https://api.banglaxpress.store/v1/payments</span>
+                <span>REST API v1</span>
               </div>
               <pre className="font-mono text-xs leading-relaxed text-slate-200 overflow-x-auto">
                 <code>{`{
   "amount": 1450.00,
   "currency": "BDT",
   "merchantOrderRef": "ORD-2026-10042",
-  "paymentMethod": "banglaqr",
-  "originDomain": "shop.example.com",
+  "paymentMethod": "bkash",
+  "originDomain": "banglaxpress.store",
   "customer": {
     "name": "Amina Rahman",
-    "email": "amina@example.com"
+    "email": "amina@banglaxpress.store"
   }
 }`}</code>
               </pre>
@@ -172,23 +190,23 @@ function GatewayShell() {
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2.5">
                 <QrCode className="w-5 h-5 text-emerald-700" />
-                <h2 className="text-sm font-semibold text-slate-900">BanglaQR Adapter Contract</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Official Channel Registry</h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Provider-independent adapter registry. Live settlement remains gated until an authorized acquiring institution is onboarded.
+                  bKash, Nagad, Rocket, BanglaQR, and Bank Transfer via authorized receiving accounts. Live automatic APIs activate only after credential onboarding.
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2.5">
                 <Lock className="w-5 h-5 text-emerald-700" />
                 <h2 className="text-sm font-semibold text-slate-900">Verified Hosted Checkout</h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Unguessable expiring checkout tokens with server-side provider inquiry verification—never trusting browser redirects.
+                  Expiring tokens on <code className="font-mono">checkout.banglaxpress.store</code> with TrxID duplicate protection and independent verification rules.
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2.5">
                 <Webhook className="w-5 h-5 text-emerald-700" />
-                <h2 className="text-sm font-semibold text-slate-900">Signed Webhook Ledger</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Signed Webhook Engine</h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  HMAC-SHA256 signed event delivery with SSRF target validation, immutable financial ledgers, and automated reconciliation.
+                  HMAC-SHA256 delivery with exponential backoff retries, secret rotation, SSRF guard, and automated reconciliation exports.
                 </p>
               </div>
             </div>
@@ -196,22 +214,25 @@ function GatewayShell() {
         </main>
       )}
 
-      <footer className="bg-white border-t border-slate-200 py-5 px-6">
+      <footer className="bg-white border-t border-slate-200 py-5 px-6 print:hidden">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-700" />
-            <span>BanglaXpress PAY · Independent Payment Gateway Software</span>
+            <span>BanglaXpress PAY · banglaxpress.store · support@banglaxpress.store</span>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <button onClick={() => navigate('/docs')} className="hover:text-slate-900">
-              OpenAPI 3.1
+              docs.banglaxpress.store
             </button>
             <button onClick={() => navigate('/merchant')} className="hover:text-slate-900">
-              Merchant Portal
+              pay.banglaxpress.store
             </button>
             <button onClick={() => navigate('/admin')} className="hover:text-slate-900">
               Admin Console
             </button>
+            <a href="/api/downloads/woocommerce-plugin.zip" className="hover:text-slate-900 text-emerald-700 font-medium">
+              WooCommerce Plugin (.zip)
+            </a>
           </div>
         </div>
       </footer>

@@ -5,17 +5,40 @@ export type MerchantStatus = 'pending' | 'active' | 'suspended';
 export type PaymentStatus =
   | 'created'
   | 'pending'
-  | 'processing'
+  | 'submitted'
+  | 'verifying'
   | 'succeeded'
   | 'failed'
+  | 'under_review'
   | 'cancelled'
   | 'expired'
   | 'refunded'
   | 'partially_refunded';
 
+export type VerificationStatus =
+  | 'unverified'
+  | 'submitted'
+  | 'verifying'
+  | 'verified'
+  | 'rejected'
+  | 'under_review';
+
+export type VerificationMethod =
+  | 'official_api'
+  | 'provider_callback'
+  | 'manual_admin'
+  | 'sandbox_simulation';
+
 export type RefundStatus = 'pending' | 'succeeded' | 'failed';
 
-export type ProviderCode = 'banglaqr';
+export type ProviderCode = 'bkash' | 'nagad' | 'rocket' | 'banglaqr' | 'bank_transfer' | string;
+
+export type ReceivingAccountType =
+  | 'authorized_merchant_account'
+  | 'authorized_business_account'
+  | 'bank_account'
+  | 'acquirer_connected_qr'
+  | 'other_permitted';
 
 export interface CustomerDetails {
   name: string;
@@ -44,8 +67,12 @@ export interface PaymentResponse {
   refundedAmount: string;
   currency: string;
   status: PaymentStatus;
+  verificationStatus: VerificationStatus;
+  verificationMethod: VerificationMethod | null;
   paymentMethod: string;
   providerCode: string;
+  receivingAccountId: string | null;
+  submittedTrxId: string | null;
   customer: CustomerDetails;
   description: string | null;
   checkoutUrl: string;

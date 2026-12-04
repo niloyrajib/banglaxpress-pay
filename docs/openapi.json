@@ -1,70 +1,49 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "BanglaXpress PAY Public Payment API",
-    "version": "1.0.0",
-    "description": "Independent payment gateway REST API for BanglaXpress PAY. Supports payment intent creation with idempotency, hosted checkout sessions, independent provider verification, refunds, transaction ledgers, and BanglaQR sandbox simulation."
+    "title": "BanglaXpress PAY Public REST API",
+    "version": "1.2.0",
+    "description": "Independent, non-custodial payment automation and verification REST API for BanglaXpress PAY supporting bKash, Nagad, Rocket, BanglaQR, Bank Transfer, receiving-account routing, TrxID submission, manual/authorized verification, signed webhooks, and tenant isolation.",
+    "contact": {
+      "name": "BanglaXpress PAY Developer Support",
+      "email": "support@banglaxpress.store",
+      "url": "https://docs.banglaxpress.store"
+    }
   },
   "servers": [
     {
-      "url": "https://api.banglaxpress.com/v1",
-      "description": "Production API Base URL"
+      "url": "https://api.banglaxpress.store/v1",
+      "description": "BanglaXpress PAY Production Public API"
     },
     {
       "url": "/api/v1",
-      "description": "Local & Sandbox Gateway API"
+      "description": "Local / App Preview Proxy API"
     }
   ],
   "security": [
     {
-      "BearerApiKey": []
+      "bearerAuth": []
     }
   ],
-  "components": {
-    "securitySchemes": {
-      "BearerApiKey": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Merchant API secret key: bxpay_test_<secret> or bxpay_live_<secret>"
-      }
-    },
-    "schemas": {
-      "CreatePaymentRequest": {
-        "type": "object",
-        "required": ["amount", "currency", "merchantOrderRef", "customer", "returnUrl", "cancelUrl"],
-        "properties": {
-          "amount": { "type": "number", "example": 1250.0 },
-          "currency": { "type": "string", "enum": ["BDT"] },
-          "merchantOrderRef": { "type": "string", "example": "ORD-2026-10042" },
-          "paymentMethod": { "type": "string", "enum": ["banglaqr"], "default": "banglaqr" },
-          "description": { "type": "string", "example": "Order #10042" },
-          "originDomain": { "type": "string", "example": "shop.example.com" },
-          "returnUrl": { "type": "string", "format": "uri" },
-          "cancelUrl": { "type": "string", "format": "uri" },
-          "customer": {
-            "type": "object",
-            "required": ["name", "email"],
-            "properties": {
-              "name": { "type": "string" },
-              "email": { "type": "string", "format": "email" },
-              "phone": { "type": "string" }
-            }
-          }
-        }
-      },
-      "RefundRequest": {
-        "type": "object",
-        "properties": {
-          "amount": { "type": "number", "description": "Optional partial refund amount in BDT. Defaults to full remaining balance." },
-          "reason": { "type": "string", "example": "Customer requested cancellation" }
-        }
-      }
-    }
-  },
   "paths": {
     "/payments": {
+      "get": {
+        "summary": "List and filter payments with pagination",
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 25, "maximum": 100 } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "paymentMethod", "in": "query", "schema": { "type": "string" } },
+          { "name": "merchantOrderRef", "in": "query", "schema": { "type": "string" } },
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "format": "date-time" } }
+        ],
+        "responses": {
+          "200": { "description": "Paginated list of payments isolated to the authenticated merchant and environment" }
+        }
+      },
       "post": {
-        "summary": "Create payment intent & hosted checkout session",
+        "summary": "Create a payment intent and assign an active receiving account",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -77,68 +56,195 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/CreatePaymentRequest" }
+              "schema": {
+                "type": "object",
+                "required": ["amount", "currency", "merchantOrderRef", "customer", "returnUrl", "cancelUrl"],
+                "properties": {
+                  "amount": { "type": "number", "example": 1500.0 },
+                  "currency": { "type": "string", "enum": ["BDT"] },
+                  "merchantOrderRef": { "type": "string", "example": "ORDER-1001" },
+                  "paymentMethod": { "type": "string", "example": "bkash" },
+                  "originDomain": { "type": "string", "example": "banglaxpress.store" },
+                  "description": { "type": "string" },
+                  "returnUrl": { "type": "string", "format": "uri" },
+                  "cancelUrl": { "type": "string", "format": "uri" },
+                  "customer": {
+                    "type": "object",
+                    "required": ["name", "email"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "email": { "type": "string", "format": "email" },
+                      "phone": { "type": "string" }
+                    }
+                  }
+                }
+              }
             }
           }
         },
         "responses": {
-          "201": { "description": "Payment created with hosted checkout URL and expiring session token" },
-          "403": { "description": "Unauthorized domain or live processing disabled" },
-          "409": { "description": "Idempotency key conflict or duplicate merchantOrderRef" }
+          "201": { "description": "Payment created with hosted checkout URL and assigned receiving account" },
+          "403": { "description": "Unauthorized domain or live processing not enabled" },
+          "409": { "description": "Idempotency conflict or duplicate merchantOrderRef" }
         }
       }
     },
-    "/payments/{id}": {
+    "/payments/{paymentId}": {
       "get": {
-        "summary": "Retrieve payment details",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Payment resource" }, "404": { "description": "Not found" } }
+        "summary": "Retrieve payment details, receiving account, and TrxID submissions",
+        "parameters": [
+          { "name": "paymentId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Payment record retrieved" },
+          "404": { "description": "Payment not found for merchant" }
+        }
       }
     },
-    "/payments/{id}/status": {
+    "/payments/{paymentId}/status": {
       "get": {
-        "summary": "Verify payment status",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Authoritative payment status" } }
+        "summary": "Check authoritative payment and verification status",
+        "parameters": [
+          { "name": "paymentId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Authoritative payment and verification status" }
+        }
       }
     },
-    "/payments/{id}/cancel": {
+    "/payments/{paymentId}/submit": {
       "post": {
-        "summary": "Cancel an unpaid payment intent",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Payment cancelled" } }
-      }
-    },
-    "/payments/{id}/refund": {
-      "post": {
-        "summary": "Refund a succeeded payment (full or partial)",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "summary": "Submit a customer transaction reference (TrxID) and proof details",
+        "parameters": [
+          { "name": "paymentId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/RefundRequest" }
+              "schema": {
+                "type": "object",
+                "required": ["trxId", "submittedAmount"],
+                "properties": {
+                  "trxId": { "type": "string" },
+                  "senderPhone": { "type": "string" },
+                  "submittedAmount": { "type": "number" },
+                  "transactionAt": { "type": "string", "format": "date-time" },
+                  "receiptNote": { "type": "string" }
+                }
+              }
             }
           }
         },
-        "responses": { "201": { "description": "Refund processed" } }
+        "responses": {
+          "201": { "description": "Submission recorded and queued for verification" },
+          "409": { "description": "Duplicate TrxID or invalid state transition" }
+        }
+      }
+    },
+    "/payments/{paymentId}/cancel": {
+      "post": {
+        "summary": "Cancel a pending payment session",
+        "parameters": [
+          { "name": "paymentId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Payment cancelled" }
+        }
+      }
+    },
+    "/payments/{paymentId}/refund": {
+      "post": {
+        "summary": "Create a full or partial refund for a verified succeeded payment",
+        "parameters": [
+          { "name": "paymentId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "201": { "description": "Refund created" }
+        }
+      }
+    },
+    "/payment-methods": {
+      "get": {
+        "summary": "List active payment methods and verification capability for the current environment",
+        "responses": {
+          "200": { "description": "Active payment methods and availability flags" }
+        }
+      }
+    },
+    "/webhooks": {
+      "get": {
+        "summary": "List registered webhook endpoints for the authenticated merchant and environment",
+        "responses": {
+          "200": { "description": "List of merchant webhook endpoints (secret hint only)" }
+        }
+      },
+      "post": {
+        "summary": "Register a merchant webhook endpoint (SSRF-validated)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                  "url": { "type": "string", "format": "uri" },
+                  "events": { "type": "array", "items": { "type": "string" } },
+                  "maxRetries": { "type": "integer", "minimum": 1, "maximum": 10 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Webhook endpoint created with one-time signing secret" }
+        }
+      }
+    },
+    "/webhooks/{webhookId}": {
+      "delete": {
+        "summary": "Delete a registered webhook endpoint",
+        "parameters": [
+          { "name": "webhookId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Webhook endpoint deleted" },
+          "404": { "description": "Webhook endpoint not found" }
+        }
       }
     },
     "/transactions": {
       "get": {
-        "summary": "List immutable payment transaction ledger events",
-        "responses": { "200": { "description": "Transaction ledger entries" } }
+        "summary": "List immutable transaction ledger entries",
+        "responses": {
+          "200": { "description": "Paginated transaction ledger events" }
+        }
       }
     },
     "/providers": {
       "get": {
-        "summary": "List supported payment providers and BanglaQR integration contract",
-        "responses": { "200": { "description": "Provider catalog" } }
+        "summary": "Inspect provider adapters, enabled channels, and regulatory onboarding readiness",
+        "responses": {
+          "200": { "description": "Provider adapter registry and method configs" }
+        }
       }
     },
     "/account": {
       "get": {
-        "summary": "Retrieve authenticated merchant account and API environment",
-        "responses": { "200": { "description": "Merchant account summary" } }
+        "summary": "Inspect authenticated merchant identity and key permissions",
+        "responses": {
+          "200": { "description": "Merchant summary and API key environment scope" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "BanglaXpress PAY secret key (bxpay_test_... or bxpay_live_...)"
       }
     }
   }

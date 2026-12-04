@@ -5,10 +5,12 @@ import {
   idempotencyRecords,
   merchants,
   merchantSites,
+  paymentMethodConfigs,
   paymentProviders,
   payments,
   paymentTransactions,
   providerTransactions,
+  receivingAccounts,
   reconciliationRecords,
   refunds,
 } from '../../src/db/schema.ts';
@@ -18,6 +20,8 @@ import {
   hashRequestPayload,
 } from './crypto.ts';
 import { recordAuditLog } from './audit.ts';
+import { selectReceivingAccount } from './accountSelector.ts';
+import { verifyPaymentViaProviderApi, VerificationError } from './verificationEngine.ts';
 import { providerRegistry } from '../providers/registry/ProviderRegistry.ts';
 import { LiveAcquirerNotConfiguredError } from '../providers/banglaqr/BanglaQRAdapter.ts';
 import { dispatchWebhookEvent } from '../modules/webhooks/webhookService.ts';
@@ -123,7 +127,7 @@ export async function createPaymentIntent(params: {
     throw new GatewayError(
       403,
       'live_processing_disabled',
-      'Live processing is disabled until acquiring institution onboarding and regulatory approval are completed.'
+      'Live processing is disabled until commercial authorization and receiving accounts are approved.'
     );
   }
 
@@ -144,16 +148,26 @@ export async function createPaymentIntent(params: {
   }
 
   const paymentMethod =
-    typeof body.paymentMethod === 'string' ? body.paymentMethod.toLowerCase() : 'banglaqr';
-  if (!merchant.enabledPaymentMethods.includes(paymentMethod)) {
+    typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().toLowerCase() : 'banglaqr';
+
+  const [methodConfig] = await db
+    .select()
+    .from(paymentMethodConfigs)
+    .where(eq(paymentMethodConfigs.code, paymentMethod))
+    .limit(1);
+
+  if (methodConfig && !methodConfig.isEnabled) {
     throw new GatewayError(
-      400,
+      503,
       'payment_method_disabled',
-      `Payment method '${paymentMethod}' is not enabled for this merchant.`
+      `Payment method '${paymentMethod}' is disabled by platform administrator.`
     );
   }
 
-  const adapter = providerRegistry.get(paymentMethod);
+  const adapter = providerRegistry.get(paymentMethod) || (methodConfig
+    ? providerRegistry.getOrCreateManualFallback(paymentMethod, methodConfig.displayName)
+    : undefined);
+
   if (!adapter) {
     throw new GatewayError(400, 'unknown_provider', `Unsupported payment method '${paymentMethod}'.`);
   }
@@ -166,13 +180,6 @@ export async function createPaymentIntent(params: {
 
   if (providerRow && !providerRow.isEnabled) {
     throw new GatewayError(503, 'provider_disabled', `Provider '${paymentMethod}' is currently disabled.`);
-  }
-  if (environment === 'live' && (!providerRow || !providerRow.liveSupported)) {
-    throw new GatewayError(
-      403,
-      'provider_live_unavailable',
-      `Provider '${paymentMethod}' is restricted to sandbox until an authorized acquiring institution is connected.`
-    );
   }
 
   const customerRaw = (body.customer && typeof body.customer === 'object'
@@ -213,13 +220,30 @@ export async function createPaymentIntent(params: {
     .where(and(eq(merchantSites.merchantId, merchantId), eq(merchantSites.environment, environment)));
 
   const domainAllowed = sites.some(
-    (s) => s.isVerified && normalizeDomain(s.domain) === originDomain
+    (s) => s.isVerified && s.isEnabled !== false && normalizeDomain(s.domain) === originDomain
   );
   if (!domainAllowed) {
     throw new GatewayError(
       403,
       'unauthorized_domain',
-      `Domain '${originDomain}' is not authorized in ${environment} environment.`
+      `Domain '${originDomain}' is not verified/enabled in ${environment} environment.`
+    );
+  }
+
+  // Assign receiving account using Account Selection Engine
+  const selectedAccount = await selectReceivingAccount({
+    merchantId,
+    paymentMethodCode: paymentMethod,
+    amountDecimal,
+    currency: 'BDT',
+    environment,
+  });
+
+  if (!selectedAccount && environment === 'live') {
+    throw new GatewayError(
+      503,
+      'no_eligible_receiving_account',
+      `No eligible receiving account available for '${paymentMethod}' within limits in live mode.`
     );
   }
 
@@ -240,6 +264,15 @@ export async function createPaymentIntent(params: {
       environment,
       description,
       expiresAt,
+      receivingAccount: selectedAccount
+        ? {
+            id: selectedAccount.id,
+            displayName: selectedAccount.displayName,
+            accountNumberOrIdentifier: selectedAccount.accountNumberOrIdentifier,
+            accountType: selectedAccount.accountType,
+            instructions: selectedAccount.checkoutInstructions || selectedAccount.instructions,
+          }
+        : null,
     });
   } catch (err) {
     if (err instanceof LiveAcquirerNotConfiguredError) {
@@ -261,6 +294,8 @@ export async function createPaymentIntent(params: {
         status: 'pending',
         paymentMethod,
         providerCode: adapter.code,
+        receivingAccountId: selectedAccount?.id ?? null,
+        verificationStatus: 'unverified',
         customerName,
         customerEmail,
         customerPhone,
@@ -283,7 +318,7 @@ export async function createPaymentIntent(params: {
           status: 'created',
           actorType: params.actorRole,
           actorId: merchantId,
-          notes: `Order ${merchantOrderRef} initialized (${environment})`,
+          notes: `Order ${merchantOrderRef} initialized (${environment})${selectedAccount ? ` · Assigned account: ${selectedAccount.displayName}` : ''}`,
         },
         {
           id: generateId('ptx'),
@@ -310,11 +345,13 @@ export async function createPaymentIntent(params: {
           merchantOrderRef,
           amountDecimal,
           currency: 'BDT',
+          receivingAccountId: selectedAccount?.id ?? null,
         },
         responsePayloadRedacted: {
           ...adapterResult.rawRedactedResponse,
           qrPayload: adapterResult.qrPayload,
           qrStandardLabel: adapterResult.qrStandardLabel,
+          instructions: adapterResult.instructions,
         },
         providerStatus: adapterResult.status,
         isSimulated: adapterResult.isSimulated,
@@ -332,8 +369,9 @@ export async function createPaymentIntent(params: {
       });
     });
   } catch (err: unknown) {
-    const pgErr = err as { code?: string };
-    if (pgErr?.code === '23505') {
+    const pgErr = err as { code?: string; cause?: { code?: string } };
+    const pgCode = pgErr?.code ?? pgErr?.cause?.code;
+    if (pgCode === '23505') {
       throw new GatewayError(
         409,
         'duplicate_order_ref',
@@ -352,8 +390,17 @@ export async function createPaymentIntent(params: {
     refundedAmount: '0.00',
     currency: 'BDT',
     status: 'pending',
+    verificationStatus: 'unverified',
     paymentMethod,
     providerCode: adapter.code,
+    receivingAccount: selectedAccount
+      ? {
+          id: selectedAccount.id,
+          displayName: selectedAccount.displayName,
+          accountNumber: selectedAccount.accountNumberOrIdentifier,
+          accountType: selectedAccount.accountType,
+        }
+      : null,
     customer: {
       name: customerName,
       email: customerEmail,
@@ -388,6 +435,22 @@ export async function createPaymentIntent(params: {
       .onConflictDoNothing();
   }
 
+  await dispatchWebhookEvent({
+    merchantId,
+    environment,
+    paymentId,
+    eventType: 'payment.created',
+    data: {
+      paymentId,
+      merchantOrderRef,
+      amount: amountDecimal,
+      currency: 'BDT',
+      paymentMethod,
+      status: 'pending',
+      isSimulated: adapterResult.isSimulated,
+    },
+  });
+
   await recordAuditLog({
     actorUserId: params.actorUserId ?? null,
     actorRole: params.actorRole,
@@ -397,7 +460,13 @@ export async function createPaymentIntent(params: {
     resourceId: paymentId,
     environment,
     ipAddress: params.ipAddress ?? null,
-    metadata: { merchantOrderRef, amountDecimal, paymentMethod, isSimulated: adapterResult.isSimulated },
+    metadata: {
+      merchantOrderRef,
+      amountDecimal,
+      paymentMethod,
+      receivingAccountId: selectedAccount?.id ?? null,
+      isSimulated: adapterResult.isSimulated,
+    },
   });
 
   return { replayed: false, status: 201, data: responsePayload };
@@ -423,7 +492,6 @@ export async function getPaymentForMerchant(
     throw new GatewayError(404, 'payment_not_found', 'Payment not found for this merchant.');
   }
 
-  // Enforce expiration check
   if (
     (payment.status === 'created' || payment.status === 'pending') &&
     payment.expiresAt.getTime() < Date.now()
@@ -450,11 +518,24 @@ export async function getPaymentForMerchant(
         status: 'expired',
         actorType: 'system',
         actorId: 'expiry_enforcer',
-        notes: 'Checkout session expired before provider confirmation.',
+        notes: 'Checkout session expired before payment verification.',
       });
 
       return updated;
     });
+
+    await dispatchWebhookEvent({
+      merchantId: payment.merchantId,
+      environment: payment.environment as 'test' | 'live',
+      paymentId: payment.id,
+      eventType: 'payment.expired',
+      data: {
+        paymentId: payment.id,
+        merchantOrderRef: payment.merchantOrderRef,
+        status: 'expired',
+      },
+    });
+
     return expired || { ...payment, status: 'expired' };
   }
 
@@ -467,136 +548,19 @@ export async function verifyAndConfirmPayment(params: {
   actorId: string;
   action?: 'approve' | 'fail';
 }) {
-  const [payment] = await db
-    .select()
-    .from(payments)
-    .where(eq(payments.id, params.paymentId))
-    .limit(1);
-
-  if (!payment) {
-    throw new GatewayError(404, 'payment_not_found', 'Payment not found.');
-  }
-
-  if (payment.status === 'succeeded') {
-    return payment;
-  }
-  if (payment.status === 'cancelled' || payment.status === 'expired' || payment.status === 'refunded') {
-    throw new GatewayError(
-      409,
-      'invalid_payment_state',
-      `Payment in status '${payment.status}' cannot be confirmed.`
-    );
-  }
-  if (payment.expiresAt.getTime() < Date.now()) {
-    await getPaymentForMerchant(payment.id, payment.merchantId);
-    throw new GatewayError(410, 'payment_expired', 'Checkout session has expired.');
-  }
-
-  const [latestProvTx] = await db
-    .select()
-    .from(providerTransactions)
-    .where(eq(providerTransactions.paymentId, payment.id))
-    .orderBy(desc(providerTransactions.createdAt))
-    .limit(1);
-
-  if (!latestProvTx) {
-    throw new GatewayError(500, 'missing_provider_ref', 'No provider reference exists for payment.');
-  }
-
-  const adapter = providerRegistry.get(payment.providerCode);
-  if (!adapter) {
-    throw new GatewayError(500, 'adapter_missing', 'Provider adapter unavailable.');
-  }
-
-  const verification = await adapter.verifyPayment(latestProvTx.externalRef, {
-    environment: payment.environment as 'test' | 'live',
-    expectedAmountDecimal: payment.amountDecimal,
-    currency: payment.currency,
-    evidence: { action: params.action ?? 'approve' },
-  });
-
-  const nextStatus =
-    verification.verified && verification.providerStatus === 'succeeded' ? 'succeeded' : 'failed';
-
-  const updated = await db.transaction(async (tx) => {
-    const [updatedRow] = await tx
-      .update(payments)
-      .set({
-        status: nextStatus,
-        paidAt: nextStatus === 'succeeded' ? new Date() : null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(payments.id, payment.id), eq(payments.status, payment.status)))
-      .returning();
-
-    if (!updatedRow) {
-      throw new GatewayError(409, 'concurrent_state_change', 'Payment state already transitioned.');
-    }
-
-    await tx
-      .update(checkoutSessions)
-      .set({
-        status: nextStatus === 'succeeded' ? 'completed' : 'open',
-        completedAt: nextStatus === 'succeeded' ? new Date() : null,
-      })
-      .where(eq(checkoutSessions.paymentId, payment.id));
-
-    await tx.insert(providerTransactions).values({
-      id: generateId('prtx'),
-      paymentId: payment.id,
-      providerCode: adapter.code,
-      externalRef: latestProvTx.externalRef,
-      environment: payment.environment,
-      requestPayloadRedacted: { action: 'verifyPayment', externalRef: latestProvTx.externalRef },
-      responsePayloadRedacted: { providerStatus: verification.providerStatus },
-      providerStatus: verification.providerStatus,
-      isSimulated: verification.isSimulated,
-      verifiedEvidence: verification.evidence,
-    });
-
-    await tx.insert(paymentTransactions).values({
-      id: generateId('ptx'),
-      paymentId: payment.id,
-      merchantId: payment.merchantId,
-      type: nextStatus === 'succeeded' ? 'capture' : 'verification',
-      amountDecimal: payment.amountDecimal,
-      currency: payment.currency,
-      status: nextStatus,
-      actorType: params.actorType,
+  try {
+    return await verifyPaymentViaProviderApi({
+      paymentId: params.paymentId,
       actorId: params.actorId,
-      notes: `Verified via ${adapter.code} (${verification.isSimulated ? 'SANDBOX SIMULATION' : 'LIVE ACQUIRER'})`,
+      actorType: params.actorType,
+      sandboxOutcome: params.action ?? 'approve',
     });
-
-    return updatedRow;
-  });
-
-  await dispatchWebhookEvent({
-    merchantId: payment.merchantId,
-    environment: payment.environment as 'test' | 'live',
-    paymentId: payment.id,
-    eventType: nextStatus === 'succeeded' ? 'payment.succeeded' : 'payment.failed',
-    data: {
-      paymentId: updated.id,
-      merchantOrderRef: updated.merchantOrderRef,
-      amount: updated.amountDecimal,
-      currency: updated.currency,
-      status: updated.status,
-      isSimulated: updated.isSimulated,
-      paidAt: updated.paidAt?.toISOString() ?? null,
-    },
-  });
-
-  await recordAuditLog({
-    actorRole: params.actorType === 'admin' ? 'admin' : 'system',
-    merchantId: payment.merchantId,
-    action: `payment.${nextStatus}`,
-    resourceType: 'payment',
-    resourceId: payment.id,
-    environment: payment.environment as 'test' | 'live',
-    metadata: { externalRef: latestProvTx.externalRef, isSimulated: verification.isSimulated },
-  });
-
-  return updated;
+  } catch (err) {
+    if (err instanceof VerificationError) {
+      throw new GatewayError(err.status, err.code, err.message);
+    }
+    throw err;
+  }
 }
 
 export async function cancelPaymentIntent(params: {
@@ -614,8 +578,16 @@ export async function cancelPaymentIntent(params: {
   if (!payment) {
     throw new GatewayError(404, 'payment_not_found', 'Payment not found.');
   }
-  if (payment.status === 'succeeded' || payment.status === 'refunded' || payment.status === 'partially_refunded') {
-    throw new GatewayError(409, 'cannot_cancel_paid_payment', 'Completed payments must be refunded, not cancelled.');
+  if (
+    payment.status === 'succeeded' ||
+    payment.status === 'refunded' ||
+    payment.status === 'partially_refunded'
+  ) {
+    throw new GatewayError(
+      409,
+      'cannot_cancel_paid_payment',
+      'Completed payments must be refunded, not cancelled.'
+    );
   }
   if (payment.status === 'cancelled') {
     return payment;
@@ -643,7 +615,7 @@ export async function cancelPaymentIntent(params: {
       status: 'cancelled',
       actorType: params.actorType,
       actorId: params.actorId,
-      notes: 'Payment cancelled before settlement.',
+      notes: 'Payment cancelled before verification.',
     });
 
     return row;
@@ -714,8 +686,8 @@ export async function createRefundForPayment(params: {
     .orderBy(desc(providerTransactions.createdAt))
     .limit(1);
 
-  const adapter = providerRegistry.get(payment.providerCode);
-  if (!adapter || !adapter.refundPayment) {
+  const adapter = providerRegistry.getOrCreateManualFallback(payment.providerCode);
+  if (!adapter.refundPayment) {
     throw new GatewayError(400, 'refund_unsupported', 'Provider adapter does not support refunds.');
   }
 
@@ -730,9 +702,16 @@ export async function createRefundForPayment(params: {
     environment: payment.environment as 'test' | 'live',
   });
 
-  const newRefundedTotal = ((alreadyRefundedCents + requestedCents) / 100).toFixed(2);
-  const nextPaymentStatus =
-    alreadyRefundedCents + requestedCents >= totalCents ? 'refunded' : 'partially_refunded';
+  // Never mark a live manual refund succeeded just because a refund request was submitted
+  const refundCompleted = adapterRefund.status === 'succeeded';
+  const newRefundedTotal = refundCompleted
+    ? ((alreadyRefundedCents + requestedCents) / 100).toFixed(2)
+    : payment.refundedDecimal;
+  const nextPaymentStatus = refundCompleted
+    ? alreadyRefundedCents + requestedCents >= totalCents
+      ? 'refunded'
+      : 'partially_refunded'
+    : payment.status;
 
   const result = await db.transaction(async (tx) => {
     const [refundRow] = await tx
@@ -748,18 +727,20 @@ export async function createRefundForPayment(params: {
         status: adapterRefund.status,
         providerRefundRef: adapterRefund.providerRefundRef,
         isSimulated: adapterRefund.isSimulated,
-        processedAt: adapterRefund.status === 'succeeded' ? new Date() : null,
+        processedAt: refundCompleted ? new Date() : null,
       })
       .returning();
 
-    await tx
-      .update(payments)
-      .set({
-        refundedDecimal: newRefundedTotal,
-        status: nextPaymentStatus,
-        updatedAt: new Date(),
-      })
-      .where(eq(payments.id, payment.id));
+    if (refundCompleted) {
+      await tx
+        .update(payments)
+        .set({
+          refundedDecimal: newRefundedTotal,
+          status: nextPaymentStatus,
+          updatedAt: new Date(),
+        })
+        .where(eq(payments.id, payment.id));
+    }
 
     await tx.insert(paymentTransactions).values({
       id: generateId('ptx'),
@@ -771,32 +752,34 @@ export async function createRefundForPayment(params: {
       status: adapterRefund.status,
       actorType: params.actorRole,
       actorId: String(params.actorUserId ?? payment.merchantId),
-      notes: `Refund ${refundId}: ${params.reason}`,
+      notes: `Refund ${refundId} (${adapterRefund.status}): ${params.reason}`,
     });
 
     return refundRow;
   });
 
-  await dispatchWebhookEvent({
-    merchantId: payment.merchantId,
-    environment: payment.environment as 'test' | 'live',
-    paymentId: payment.id,
-    eventType: 'refund.succeeded',
-    data: {
-      refundId: result.id,
+  if (refundCompleted) {
+    await dispatchWebhookEvent({
+      merchantId: payment.merchantId,
+      environment: payment.environment as 'test' | 'live',
       paymentId: payment.id,
-      amount: result.amountDecimal,
-      currency: result.currency,
-      status: result.status,
-      isSimulated: result.isSimulated,
-    },
-  });
+      eventType: 'refund.succeeded',
+      data: {
+        refundId: result.id,
+        paymentId: payment.id,
+        amount: result.amountDecimal,
+        currency: result.currency,
+        status: result.status,
+        isSimulated: result.isSimulated,
+      },
+    });
+  }
 
   await recordAuditLog({
     actorUserId: params.actorUserId ?? null,
     actorRole: params.actorRole,
     merchantId: payment.merchantId,
-    action: 'refund.processed',
+    action: `refund.${adapterRefund.status}`,
     resourceType: 'refund',
     resourceId: result.id,
     environment: payment.environment as 'test' | 'live',
@@ -806,13 +789,16 @@ export async function createRefundForPayment(params: {
   return result;
 }
 
-export async function runMerchantReconciliation(merchantId: string, providerCode = 'banglaqr') {
-  const succeededPayments = await db
+export async function runMerchantReconciliation(merchantId: string, providerCode?: string) {
+  const conditions = [eq(payments.merchantId, merchantId)];
+  if (providerCode) conditions.push(eq(payments.providerCode, providerCode));
+
+  const merchantPayments = await db
     .select()
     .from(payments)
-    .where(and(eq(payments.merchantId, merchantId), eq(payments.providerCode, providerCode)));
+    .where(and(...conditions));
 
-  const settled = succeededPayments.filter(
+  const settled = merchantPayments.filter(
     (p) => p.status === 'succeeded' || p.status === 'refunded' || p.status === 'partially_refunded'
   );
 
@@ -853,7 +839,7 @@ export async function runMerchantReconciliation(merchantId: string, providerCode
     .values({
       id: generateId('rec'),
       merchantId,
-      providerCode,
+      providerCode: providerCode || 'all_channels',
       periodStart,
       periodEnd: now,
       internalTotalDecimal: (internalCents / 100).toFixed(2),
@@ -862,7 +848,7 @@ export async function runMerchantReconciliation(merchantId: string, providerCode
       matchedCount,
       unmatchedCount,
       status: discrepancyCents === 0 && unmatchedCount === 0 ? 'matched' : 'discrepancy',
-      notes: 'Automated ledger vs provider transaction verification check.',
+      notes: 'Automated ledger vs verification evidence reconciliation check.',
     })
     .returning();
 

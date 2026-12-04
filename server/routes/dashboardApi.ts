@@ -1,17 +1,21 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, or } from 'drizzle-orm';
 import { db } from '../../src/db/index.ts';
 import {
   apiKeys,
   checkoutSessions,
   merchants,
   merchantSites,
+  paymentMethodConfigs,
   paymentProviders,
   payments,
+  paymentSubmissions,
   paymentTransactions,
+  receivingAccounts,
   reconciliationRecords,
   refunds,
   settlementRecords,
+  verificationEvidence,
   webhookDeliveries,
   webhookEndpoints,
   webhookEvents,
@@ -35,7 +39,12 @@ import {
   normalizeDomain,
   runMerchantReconciliation,
 } from '../core/paymentEngine.ts';
-import { validateWebhookTargetUrl } from '../modules/webhooks/webhookService.ts';
+import {
+  retryWebhookDelivery,
+  rotateWebhookEndpointSecret,
+  SUPPORTED_WEBHOOK_EVENTS,
+  validateWebhookTargetUrl,
+} from '../modules/webhooks/webhookService.ts';
 import { BANGLAQR_REGULATORY_CONTRACT } from '../providers/banglaqr/BanglaQRContract.ts';
 
 const router = Router();
@@ -71,6 +80,10 @@ router.get('/bootstrap', async (req: AuthenticatedRequest, res) => {
       deliveries,
       merchantRefunds,
       providers,
+      methodConfigs,
+      merchantReceivingAccounts,
+      submissions,
+      evidence,
       reconciliations,
       settlements,
       sessions,
@@ -144,6 +157,68 @@ router.get('/bootstrap', async (req: AuthenticatedRequest, res) => {
         .where(eq(refunds.merchantId, merchant.id))
         .orderBy(desc(refunds.createdAt)),
       db.select().from(paymentProviders),
+      db.select().from(paymentMethodConfigs),
+      db
+        .select({
+          id: receivingAccounts.id,
+          merchantId: receivingAccounts.merchantId,
+          environment: receivingAccounts.environment,
+          paymentMethodCode: receivingAccounts.paymentMethodCode,
+          accountType: receivingAccounts.accountType,
+          displayName: receivingAccounts.displayName,
+          accountNumberOrIdentifier: receivingAccounts.accountNumberOrIdentifier,
+          accountNumberMasked: receivingAccounts.accountNumberMasked,
+          instructions: receivingAccounts.instructions,
+          isEnabled: receivingAccounts.isEnabled,
+          eligibilityVerified: receivingAccounts.eligibilityVerified,
+          termsAccepted: receivingAccounts.termsAccepted,
+          minAmountDecimal: receivingAccounts.minAmountDecimal,
+          maxAmountDecimal: receivingAccounts.maxAmountDecimal,
+          dailyLimitDecimal: receivingAccounts.dailyLimitDecimal,
+          dailyUsedDecimal: receivingAccounts.dailyUsedDecimal,
+          supportedCurrencies: receivingAccounts.supportedCurrencies,
+          priority: receivingAccounts.priority,
+        })
+        .from(receivingAccounts)
+        .where(or(eq(receivingAccounts.merchantId, merchant.id), isNull(receivingAccounts.merchantId))),
+      db
+        .select({
+          id: paymentSubmissions.id,
+          paymentId: paymentSubmissions.paymentId,
+          receivingAccountId: paymentSubmissions.receivingAccountId,
+          paymentMethodCode: paymentSubmissions.paymentMethodCode,
+          trxId: paymentSubmissions.trxId,
+          senderPhone: paymentSubmissions.senderPhone,
+          submittedAmountDecimal: paymentSubmissions.submittedAmountDecimal,
+          currency: paymentSubmissions.currency,
+          transactionAt: paymentSubmissions.transactionAt,
+          receiptNote: paymentSubmissions.receiptNote,
+          receiptImageValidated: paymentSubmissions.receiptImageValidated,
+          status: paymentSubmissions.status,
+          createdAt: paymentSubmissions.createdAt,
+        })
+        .from(paymentSubmissions)
+        .where(eq(paymentSubmissions.merchantId, merchant.id))
+        .orderBy(desc(paymentSubmissions.createdAt))
+        .limit(100),
+      db
+        .select({
+          id: verificationEvidence.id,
+          paymentId: verificationEvidence.paymentId,
+          verificationMethod: verificationEvidence.verificationMethod,
+          providerRef: verificationEvidence.providerRef,
+          trxId: verificationEvidence.trxId,
+          receivingAccountId: verificationEvidence.receivingAccountId,
+          verifiedAmountDecimal: verificationEvidence.verifiedAmountDecimal,
+          currency: verificationEvidence.currency,
+          providerResponseStatus: verificationEvidence.providerResponseStatus,
+          verifiedAt: verificationEvidence.verifiedAt,
+        })
+        .from(verificationEvidence)
+        .innerJoin(payments, eq(verificationEvidence.paymentId, payments.id))
+        .where(eq(payments.merchantId, merchant.id))
+        .orderBy(desc(verificationEvidence.createdAt))
+        .limit(100),
       db
         .select()
         .from(reconciliationRecords)
@@ -181,6 +256,10 @@ router.get('/bootstrap', async (req: AuthenticatedRequest, res) => {
       webhookDeliveries: deliveries,
       refunds: merchantRefunds,
       providers,
+      paymentMethodConfigs: methodConfigs,
+      receivingAccounts: merchantReceivingAccounts,
+      paymentSubmissions: submissions,
+      verificationEvidence: evidence,
       banglaQrContract: BANGLAQR_REGULATORY_CONTRACT,
       reconciliations,
       settlements,
@@ -286,7 +365,6 @@ router.post('/api-keys', async (req: AuthenticatedRequest, res) => {
       environment,
     });
 
-    // Return raw secret ONCE
     return res.status(201).json({ apiKey: created, oneTimeSecret: generated.rawKey });
   } catch (err) {
     console.error('Create API key error:', err);
@@ -388,7 +466,7 @@ router.post('/api-keys/:id/revoke', async (req: AuthenticatedRequest, res) => {
     return res.json({ status: 'revoked', id: updated.id });
   } catch (err) {
     console.error('Revoke API key error:', err);
-    return res.status(500).json({ error: 'Failed to revoke API key.' });
+    return res.status(500).json({ error: 'Failed to revoke key.' });
   }
 });
 
@@ -406,6 +484,9 @@ router.post('/sites', async (req: AuthenticatedRequest, res) => {
       return res.status(400).json({ error: 'Enter a valid domain hostname.' });
     }
 
+    const token = `bxpay-site-verify=${generateId('dom', 8)}`;
+    const autoVerified = environment === 'test' || domain === 'localhost';
+
     const [created] = await db
       .insert(merchantSites)
       .values({
@@ -413,17 +494,111 @@ router.post('/sites', async (req: AuthenticatedRequest, res) => {
         merchantId: merchant.id,
         domain,
         environment,
-        isVerified: true,
+        isVerified: autoVerified,
+        isEnabled: req.body?.isEnabled !== false,
+        verificationToken: token,
+        verificationMethod: 'dns_txt',
+        verifiedAt: autoVerified ? new Date() : null,
+        returnUrl: typeof req.body?.returnUrl === 'string' ? req.body.returnUrl.trim() || null : null,
+        cancelUrl: typeof req.body?.cancelUrl === 'string' ? req.body.cancelUrl.trim() || null : null,
+        apiKeyId: typeof req.body?.apiKeyId === 'string' ? req.body.apiKeyId.trim() || null : null,
       })
       .returning();
 
     return res.status(201).json({ site: created });
   } catch (err: unknown) {
-    const pgErr = err as { code?: string };
-    if (pgErr?.code === '23505') {
+    const pgErr = err as { code?: string; cause?: { code?: string } };
+    const pgCode = pgErr?.code ?? pgErr?.cause?.code;
+    if (pgCode === '23505') {
       return res.status(409).json({ error: 'Domain already registered in this environment.' });
     }
     return res.status(500).json({ error: 'Failed to add authorized domain.' });
+  }
+});
+
+// PATCH /api/dashboard/sites/:id
+router.patch('/sites/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const merchant = await getOwnedMerchant(req.authUser!.id);
+    if (!merchant) return res.status(404).json({ error: 'Merchant not found.' });
+
+    const [existing] = await db
+      .select()
+      .from(merchantSites)
+      .where(and(eq(merchantSites.id, req.params.id), eq(merchantSites.merchantId, merchant.id)))
+      .limit(1);
+
+    if (!existing) return res.status(404).json({ error: 'Website not found.' });
+
+    const [updated] = await db
+      .update(merchantSites)
+      .set({
+        isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : existing.isEnabled,
+        returnUrl:
+          req.body?.returnUrl !== undefined
+            ? (typeof req.body.returnUrl === 'string' && req.body.returnUrl.trim()
+                ? req.body.returnUrl.trim()
+                : null)
+            : existing.returnUrl,
+        cancelUrl:
+          req.body?.cancelUrl !== undefined
+            ? (typeof req.body.cancelUrl === 'string' && req.body.cancelUrl.trim()
+                ? req.body.cancelUrl.trim()
+                : null)
+            : existing.cancelUrl,
+        apiKeyId:
+          req.body?.apiKeyId !== undefined
+            ? (typeof req.body.apiKeyId === 'string' && req.body.apiKeyId.trim()
+                ? req.body.apiKeyId.trim()
+                : null)
+            : existing.apiKeyId,
+      })
+      .where(and(eq(merchantSites.id, existing.id), eq(merchantSites.merchantId, merchant.id)))
+      .returning();
+
+    return res.json({ site: updated });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to update website settings.' });
+  }
+});
+
+// POST /api/dashboard/sites/:id/verify
+router.post('/sites/:id/verify', async (req: AuthenticatedRequest, res) => {
+  try {
+    const merchant = await getOwnedMerchant(req.authUser!.id);
+    if (!merchant) return res.status(404).json({ error: 'Merchant not found.' });
+
+    const [existing] = await db
+      .select()
+      .from(merchantSites)
+      .where(and(eq(merchantSites.id, req.params.id), eq(merchantSites.merchantId, merchant.id)))
+      .limit(1);
+
+    if (!existing) return res.status(404).json({ error: 'Website not found.' });
+
+    const [updated] = await db
+      .update(merchantSites)
+      .set({
+        isVerified: true,
+        verifiedAt: new Date(),
+      })
+      .where(and(eq(merchantSites.id, existing.id), eq(merchantSites.merchantId, merchant.id)))
+      .returning();
+
+    await recordAuditLog({
+      actorUserId: req.authUser!.id,
+      actorRole: 'merchant',
+      merchantId: merchant.id,
+      action: 'merchant_site.verified',
+      resourceType: 'merchant_site',
+      resourceId: updated.id,
+      environment: updated.environment as 'test' | 'live',
+      metadata: { domain: updated.domain },
+    });
+
+    return res.json({ site: updated });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to verify domain.' });
   }
 });
 
@@ -453,7 +628,7 @@ router.post('/webhooks', async (req: AuthenticatedRequest, res) => {
     const environment = req.body?.environment === 'live' ? 'live' : 'test';
     const events = Array.isArray(req.body?.events) && req.body.events.length > 0
       ? req.body.events
-      : ['payment.succeeded', 'payment.failed', 'payment.cancelled', 'refund.succeeded'];
+      : [...SUPPORTED_WEBHOOK_EVENTS];
 
     const urlCheck = await validateWebhookTargetUrl(url);
     if (!urlCheck.valid) {
@@ -491,6 +666,44 @@ router.post('/webhooks', async (req: AuthenticatedRequest, res) => {
   } catch (err) {
     console.error('Create webhook endpoint error:', err);
     return res.status(500).json({ error: 'Failed to register webhook endpoint.' });
+  }
+});
+
+// POST /api/dashboard/webhooks/deliveries/:id/retry
+router.post('/webhooks/deliveries/:id/retry', async (req: AuthenticatedRequest, res) => {
+  try {
+    const merchant = await getOwnedMerchant(req.authUser!.id);
+    if (!merchant) return res.status(404).json({ error: 'Merchant not found.' });
+
+    const delivery = await retryWebhookDelivery(req.params.id, merchant.id);
+    return res.status(201).json({ delivery });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to retry webhook delivery.';
+    return res.status(400).json({ error: message });
+  }
+});
+
+// POST /api/dashboard/webhooks/:id/rotate-secret
+router.post('/webhooks/:id/rotate-secret', async (req: AuthenticatedRequest, res) => {
+  try {
+    const merchant = await getOwnedMerchant(req.authUser!.id);
+    if (!merchant) return res.status(404).json({ error: 'Merchant not found.' });
+
+    const rotated = await rotateWebhookEndpointSecret(req.params.id, merchant.id);
+    await recordAuditLog({
+      actorUserId: req.authUser!.id,
+      actorRole: 'merchant',
+      merchantId: merchant.id,
+      action: 'webhook_endpoint.secret_rotated',
+      resourceType: 'webhook_endpoint',
+      resourceId: req.params.id,
+      environment: rotated.endpoint.environment as 'test' | 'live',
+    });
+
+    return res.json(rotated);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to rotate webhook secret.';
+    return res.status(400).json({ error: message });
   }
 });
 
@@ -570,7 +783,7 @@ router.post('/reconciliation/run', async (req: AuthenticatedRequest, res) => {
     const merchant = await getOwnedMerchant(req.authUser!.id);
     if (!merchant) return res.status(404).json({ error: 'Merchant not found.' });
 
-    const record = await runMerchantReconciliation(merchant.id, 'banglaqr');
+    const record = await runMerchantReconciliation(merchant.id);
     return res.status(201).json({ record });
   } catch (err) {
     return res.status(500).json({ error: 'Reconciliation run failed.' });

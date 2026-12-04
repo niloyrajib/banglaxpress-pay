@@ -6,7 +6,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'node:crypto';
-import { getEncryptionKey } from '../config/env.ts';
+import { getEncryptionKey, getPreviousEncryptionKey } from '../config/env.ts';
 
 export type KeyEnvironment = 'test' | 'live';
 
@@ -64,18 +64,25 @@ export function encryptSensitivePayload(plaintext: string): {
 }
 
 export function decryptSensitivePayload(ciphertext: string, iv: string, tag: string): string {
-  const key = getEncryptionKey();
-  const decipher = createDecipheriv(
-    'aes-256-gcm',
-    key,
-    Buffer.from(iv, 'base64')
-  );
-  decipher.setAuthTag(Buffer.from(tag, 'base64'));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(ciphertext, 'base64')),
-    decipher.final(),
-  ]);
-  return decrypted.toString('utf8');
+  const tryDecrypt = (key: Buffer): string => {
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(ciphertext, 'base64')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  };
+
+  try {
+    return tryDecrypt(getEncryptionKey());
+  } catch (primaryErr) {
+    const previousKey = getPreviousEncryptionKey();
+    if (previousKey) {
+      return tryDecrypt(previousKey);
+    }
+    throw primaryErr;
+  }
 }
 
 export function signWebhookPayload(secret: string, timestamp: number, bodyString: string): string {

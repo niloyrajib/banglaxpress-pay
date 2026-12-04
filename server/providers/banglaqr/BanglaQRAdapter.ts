@@ -22,6 +22,7 @@ export class BanglaQRAdapter implements PaymentProviderAdapter {
   readonly code = 'banglaqr';
   readonly displayName = 'BanglaQR (Bangladesh Bank Standard)';
   readonly category = 'qr' as const;
+  readonly automaticVerificationAvailable = false;
 
   async initializePayment(input: AdapterInitPaymentInput): Promise<AdapterPaymentResult> {
     if (input.environment === 'live') {
@@ -44,6 +45,7 @@ export class BanglaQRAdapter implements PaymentProviderAdapter {
       externalRef,
       status: 'pending',
       isSimulated: true,
+      automaticVerificationAvailable: this.automaticVerificationAvailable,
       displayLabel: 'BanglaQR Sandbox Simulation (Test Only)',
       qrPayload,
       qrStandardLabel: 'SANDBOX SIMULATION — NOT AN OFFICIAL LIVE BANGLAQR',
@@ -76,6 +78,7 @@ export class BanglaQRAdapter implements PaymentProviderAdapter {
     if (action === 'fail') {
       return {
         verified: false,
+        automaticVerificationAvailable: this.automaticVerificationAvailable,
         providerStatus: 'failed',
         externalRef,
         isSimulated: true,
@@ -92,6 +95,7 @@ export class BanglaQRAdapter implements PaymentProviderAdapter {
 
     return {
       verified: true,
+      automaticVerificationAvailable: this.automaticVerificationAvailable,
       providerStatus: 'succeeded',
       externalRef,
       isSimulated: true,

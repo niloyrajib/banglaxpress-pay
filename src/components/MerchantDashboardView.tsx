@@ -48,14 +48,17 @@ export function MerchantDashboardView({
   const [oneTimeSecret, setOneTimeSecret] = useState<{ label: string; value: string } | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
 
-  // Forms state
   const [newKeyName, setNewKeyName] = useState('');
   const [newDomain, setNewDomain] = useState('');
+  const [newSiteReturnUrl, setNewSiteReturnUrl] = useState('');
+  const [newSiteCancelUrl, setNewSiteCancelUrl] = useState('');
+  const [newSiteApiKeyId, setNewSiteApiKeyId] = useState('');
   const [newWebhookUrl, setNewWebhookUrl] = useState('');
   const [orderAmount, setOrderAmount] = useState('1250.00');
   const [orderRef, setOrderRef] = useState(`ORD-${Date.now().toString().slice(-6)}`);
+  const [paymentMethod, setPaymentMethod] = useState('bkash');
   const [customerName, setCustomerName] = useState('Nadia Sultana');
-  const [customerEmail, setCustomerEmail] = useState('nadia@example.com');
+  const [customerEmail, setCustomerEmail] = useState('nadia@banglaxpress.store');
   const [refundTargetId, setRefundTargetId] = useState('');
   const [refundAmount, setRefundAmount] = useState('');
   const [refundReason, setRefundReason] = useState('Customer requested cancellation');
@@ -141,6 +144,9 @@ export function MerchantDashboardView({
     const succeeded = filteredPayments.filter(
       (p) => p.status === 'succeeded' || p.status === 'refunded' || p.status === 'partially_refunded'
     );
+    const pendingVerify = filteredPayments.filter((p) =>
+      ['submitted', 'verifying', 'under_review'].includes(p.status)
+    );
     const totalVolume = succeeded.reduce((acc, p) => acc + Number(p.amountDecimal || 0), 0);
     const totalRefunded = (data?.refunds || [])
       .filter((r) => r.environment === envMode && r.status === 'succeeded')
@@ -148,6 +154,7 @@ export function MerchantDashboardView({
     return {
       totalPayments: filteredPayments.length,
       succeededCount: succeeded.length,
+      pendingVerifyCount: pendingVerify.length,
       volumeBdt: totalVolume.toFixed(2),
       refundedBdt: totalRefunded.toFixed(2),
     };
@@ -215,13 +222,51 @@ export function MerchantDashboardView({
     try {
       await authedFetch('/api/dashboard/sites', {
         method: 'POST',
-        body: JSON.stringify({ domain: newDomain.trim(), environment: envMode }),
+        body: JSON.stringify({
+          domain: newDomain.trim(),
+          environment: envMode,
+          returnUrl: newSiteReturnUrl.trim() || undefined,
+          cancelUrl: newSiteCancelUrl.trim() || undefined,
+          apiKeyId: newSiteApiKeyId || undefined,
+        }),
       });
       setNewDomain('');
-      setActionNotice('Authorized domain registered.');
+      setNewSiteReturnUrl('');
+      setNewSiteCancelUrl('');
+      setNewSiteApiKeyId('');
+      setActionNotice('Authorized domain registered with DNS verification token.');
       await fetchBootstrap();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to add domain.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleToggleSite = async (id: string, currentlyEnabled: boolean) => {
+    setActionBusy(true);
+    try {
+      await authedFetch(`/api/dashboard/sites/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isEnabled: !currentlyEnabled }),
+      });
+      setActionNotice(`Website ${currentlyEnabled ? 'disabled' : 'enabled'}.`);
+      await fetchBootstrap();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update website.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleVerifySite = async (id: string) => {
+    setActionBusy(true);
+    try {
+      await authedFetch(`/api/dashboard/sites/${id}/verify`, { method: 'POST' });
+      setActionNotice('Domain marked verified.');
+      await fetchBootstrap();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to verify domain.');
     } finally {
       setActionBusy(false);
     }
@@ -259,6 +304,40 @@ export function MerchantDashboardView({
     }
   };
 
+  const handleRetryDelivery = async (deliveryId: string) => {
+    setActionBusy(true);
+    setError(null);
+    try {
+      await authedFetch(`/api/dashboard/webhooks/deliveries/${deliveryId}/retry`, { method: 'POST' });
+      setActionNotice('Webhook delivery retried.');
+      await fetchBootstrap();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Webhook retry failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRotateWebhookSecret = async (endpointId: string) => {
+    setActionBusy(true);
+    setError(null);
+    try {
+      const json = await authedFetch(`/api/dashboard/webhooks/${endpointId}/rotate-secret`, {
+        method: 'POST',
+      });
+      setOneTimeSecret({
+        label: 'Rotated Webhook Signing Secret (update your server env now)',
+        value: json.oneTimeSigningSecret,
+      });
+      setActionNotice('Webhook signing secret rotated.');
+      await fetchBootstrap();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to rotate webhook secret.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleCreateSandboxPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     setActionBusy(true);
@@ -272,11 +351,11 @@ export function MerchantDashboardView({
           amount: Number(orderAmount),
           currency: 'BDT',
           merchantOrderRef: orderRef.trim(),
-          paymentMethod: 'banglaqr',
+          paymentMethod,
           originDomain: filteredSites[0]?.domain || 'localhost',
           returnUrl: `${origin}/merchant`,
           cancelUrl: `${origin}/merchant`,
-          description: `Sandbox checkout for ${orderRef}`,
+          description: `Sandbox checkout (${paymentMethod}) for ${orderRef}`,
           customer: {
             name: customerName.trim(),
             email: customerEmail.trim(),
@@ -310,7 +389,7 @@ export function MerchantDashboardView({
       });
       setRefundTargetId('');
       setRefundAmount('');
-      setActionNotice('Refund processed and ledger updated.');
+      setActionNotice('Refund request recorded and ledger updated.');
       await fetchBootstrap();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Refund failed.');
@@ -337,7 +416,7 @@ export function MerchantDashboardView({
       <div className="max-w-xl mx-auto my-20 bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
         <h1 className="text-xl font-semibold text-slate-900">Sign in to Merchant Portal</h1>
         <p className="text-sm text-slate-600">
-          Authenticate with your Google account to manage your BanglaXpress PAY merchant credentials, domains, webhooks, and sandbox transactions.
+          Authenticate with your Google account to manage your BanglaXpress PAY merchant credentials, domains, webhooks, and payment channels.
         </p>
         <button
           onClick={signInWithGoogle}
@@ -368,7 +447,7 @@ export function MerchantDashboardView({
     { id: 'websites', label: 'Website Domains', icon: Globe },
     { id: 'payments', label: 'Payments & Checkout', icon: QrCode },
     { id: 'transactions', label: 'Transaction Ledger', icon: Layers },
-    { id: 'methods', label: 'Payment Methods', icon: Activity },
+    { id: 'methods', label: 'Payment Channels', icon: Activity },
     { id: 'webhooks', label: 'Webhooks', icon: Webhook },
     { id: 'refunds', label: 'Refund Requests', icon: RotateCcw },
     { id: 'reports', label: 'Reports & Recon', icon: BarChart3 },
@@ -378,10 +457,10 @@ export function MerchantDashboardView({
   const refundablePayments = (data?.payments || []).filter(
     (p) => p.status === 'succeeded' || p.status === 'partially_refunded'
   );
+  const enabledMethods = (data?.paymentMethodConfigs || []).filter((m) => m.isEnabled);
 
   return (
     <div className="min-h-[calc(100vh-65px)] flex bg-slate-50">
-      {/* Sidebar */}
       <aside className="w-64 bg-white border-r border-slate-200 shrink-0 hidden lg:flex flex-col justify-between p-4">
         <div className="space-y-6">
           <div className="px-2 pt-1">
@@ -417,17 +496,15 @@ export function MerchantDashboardView({
         </div>
 
         <div className="px-2 py-3 border-t border-slate-100 text-xs text-slate-500 space-y-1">
-          <div className="font-medium text-slate-700">Environment Status</div>
+          <div className="font-medium text-slate-700">Non-Custodial Gateway</div>
           <div>Sandbox: Operational</div>
           <div>
-            Live: {data?.merchant.liveProcessingEnabled ? 'Approved' : 'Awaiting Acquirer'}
+            Live: {data?.merchant.liveProcessingEnabled ? 'Enabled' : 'Pending Approval'}
           </div>
         </div>
       </aside>
 
-      {/* Main Content */}
       <div className="flex-1 min-w-0 p-6 lg:p-8 max-w-[1200px]">
-        {/* Workspace Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 mb-6">
           <div>
             <div className="text-xs text-slate-500">
@@ -467,7 +544,6 @@ export function MerchantDashboardView({
           </div>
         </div>
 
-        {/* Mobile Tab Selector */}
         <div className="lg:hidden mb-6 overflow-x-auto flex gap-1 pb-2">
           {navItems.map((item) => (
             <button
@@ -486,7 +562,7 @@ export function MerchantDashboardView({
           <div className="mb-6 bg-amber-50 border border-amber-200 rounded-lg p-4 flex items-start gap-3">
             <ShieldAlert className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
             <div className="text-xs text-amber-900 leading-relaxed">
-              <strong className="font-semibold">Live Processing Restricted:</strong> Live BanglaQR transactions remain disabled until an authorized Bangladesh Bank acquiring institution is onboarded and approved by platform administrators. You may generate live keys for infrastructure readiness, but live payment creation is blocked.
+              <strong className="font-semibold">Live Processing Restricted:</strong> Live payments require an approved merchant status and configured live receiving accounts enabled by the platform administrator.
             </div>
           </div>
         ) : null}
@@ -536,7 +612,7 @@ export function MerchantDashboardView({
           <div className="space-y-8">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs text-slate-500">Settled Volume ({envMode})</div>
+                <div className="text-xs text-slate-500">Verified Revenue ({envMode})</div>
                 <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
                   BDT {stats.volumeBdt}
                 </div>
@@ -548,15 +624,15 @@ export function MerchantDashboardView({
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs text-slate-500">Verified Captures</div>
-                <div className="text-2xl font-bold text-emerald-700 font-mono tabular-nums mt-2">
-                  {stats.succeededCount}
+                <div className="text-xs text-slate-500">Awaiting Verification</div>
+                <div className="text-2xl font-bold text-blue-700 font-mono tabular-nums mt-2">
+                  {stats.pendingVerifyCount}
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs text-slate-500">Refunded Total</div>
-                <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
-                  BDT {stats.refundedBdt}
+                <div className="text-xs text-slate-500">Verified Captures</div>
+                <div className="text-2xl font-bold text-emerald-700 font-mono tabular-nums mt-2">
+                  {stats.succeededCount}
                 </div>
               </div>
             </div>
@@ -574,7 +650,7 @@ export function MerchantDashboardView({
               {filteredPayments.length === 0 ? (
                 <div className="p-10 text-center space-y-3">
                   <p className="text-sm text-slate-600">
-                    No {envMode} payments recorded yet. Create your first sandbox payment to test the BanglaQR checkout flow.
+                    No {envMode} payments recorded yet. Create your first sandbox payment to test hosted checkout and TrxID verification.
                   </p>
                   <button
                     onClick={() => setActiveTab('payments')}
@@ -588,9 +664,9 @@ export function MerchantDashboardView({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
                       <tr>
-                        <th className="px-6 py-3 font-medium">Payment ID</th>
                         <th className="px-6 py-3 font-medium">Order Ref</th>
-                        <th className="px-6 py-3 font-medium">Customer</th>
+                        <th className="px-6 py-3 font-medium">Channel</th>
+                        <th className="px-6 py-3 font-medium">TrxID</th>
                         <th className="px-6 py-3 font-medium text-right">Amount</th>
                         <th className="px-6 py-3 font-medium">Status</th>
                         <th className="px-6 py-3 font-medium text-right">Action</th>
@@ -599,9 +675,9 @@ export function MerchantDashboardView({
                     <tbody className="divide-y divide-slate-100">
                       {filteredPayments.slice(0, 8).map((p) => (
                         <tr key={p.id} className="hover:bg-slate-50/70">
-                          <td className="px-6 py-3 font-mono text-slate-900">{p.id}</td>
-                          <td className="px-6 py-3 font-mono text-slate-600">{p.merchantOrderRef}</td>
-                          <td className="px-6 py-3 text-slate-700">{p.customerName}</td>
+                          <td className="px-6 py-3 font-mono text-slate-900">{p.merchantOrderRef}</td>
+                          <td className="px-6 py-3 uppercase text-slate-700">{p.paymentMethod}</td>
+                          <td className="px-6 py-3 font-mono text-slate-600">{p.submittedTrxId || '—'}</td>
                           <td className="px-6 py-3 font-mono tabular-nums text-right text-slate-900 font-medium">
                             {p.currency} {p.amountDecimal}
                           </td>
@@ -723,32 +799,81 @@ export function MerchantDashboardView({
           <div className="space-y-6">
             <form
               onSubmit={handleAddSite}
-              className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-end gap-4"
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
             >
-              <div className="flex-1 min-w-[240px]">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Register Authorized Domain ({envMode} mode)
-                </label>
-                <input
-                  type="text"
-                  value={newDomain}
-                  onChange={(e) => setNewDomain(e.target.value)}
-                  placeholder="shop.example.com"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Register Storefront / Website ({envMode} mode)
+                </h2>
+                <a
+                  href="/api/downloads/woocommerce-plugin.zip"
+                  className="text-xs font-medium text-emerald-700 hover:underline"
+                >
+                  Download WooCommerce Plugin (.zip)
+                </a>
               </div>
-              <button
-                disabled={actionBusy}
-                type="submit"
-                className="px-4 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
-              >
-                Add Domain
-              </button>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Domain Hostname *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newDomain}
+                    onChange={(e) => setNewDomain(e.target.value)}
+                    placeholder="shop.banglaxpress.store"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default Return URL</label>
+                  <input
+                    type="url"
+                    value={newSiteReturnUrl}
+                    onChange={(e) => setNewSiteReturnUrl(e.target.value)}
+                    placeholder="https://shop.banglaxpress.store/thank-you"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default Cancel URL</label>
+                  <input
+                    type="url"
+                    value={newSiteCancelUrl}
+                    onChange={(e) => setNewSiteCancelUrl(e.target.value)}
+                    placeholder="https://shop.banglaxpress.store/checkout"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Assigned API Key</label>
+                  <select
+                    value={newSiteApiKeyId}
+                    onChange={(e) => setNewSiteApiKeyId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Any {envMode} key</option>
+                    {filteredKeys.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.name} (••••{k.keyHint})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  disabled={actionBusy}
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
+                >
+                  Add Website Domain
+                </button>
+              </div>
             </form>
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-200">
-                <h2 className="text-sm font-semibold text-slate-900">Authorized Domains</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Registered Websites & Verification Tokens</h2>
               </div>
               <div className="divide-y divide-slate-100">
                 {filteredSites.length === 0 ? (
@@ -756,21 +881,63 @@ export function MerchantDashboardView({
                     No domains registered for {envMode} mode.
                   </div>
                 ) : (
-                  filteredSites.map((s) => (
-                    <div key={s.id} className="px-6 py-3.5 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-mono font-medium text-slate-900">{s.domain}</span>
-                        <span className="mx-2 text-slate-300">·</span>
-                        <span className="text-emerald-700">Verified</span>
+                  filteredSites.map((s) => {
+                    const sitePayments = filteredPayments.filter((p) => p.originDomain === s.domain);
+                    const siteVol = sitePayments
+                      .filter((p) => p.status === 'succeeded')
+                      .reduce((acc, p) => acc + Number(p.amountDecimal || 0), 0);
+                    return (
+                      <div key={s.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-slate-900">{s.domain}</span>
+                            <StatusText status={s.isVerified ? 'verified' : 'pending'} />
+                            <span className="text-slate-300">·</span>
+                            <StatusText status={s.isEnabled !== false ? 'enabled' : 'disabled'} />
+                            <span className="text-slate-300">·</span>
+                            <span className="font-mono tabular-nums text-slate-600">
+                              {sitePayments.length} tx / BDT {siteVol.toFixed(2)} verified
+                            </span>
+                          </div>
+                          {s.verificationToken ? (
+                            <div className="font-mono text-[11px] text-slate-500">
+                              DNS TXT: {s.verificationToken}
+                            </div>
+                          ) : null}
+                          {s.returnUrl || s.cancelUrl ? (
+                            <div className="text-[11px] text-slate-500 truncate max-w-2xl">
+                              Return: {s.returnUrl || '—'} · Cancel: {s.cancelUrl || '—'}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          {!s.isVerified ? (
+                            <button
+                              disabled={actionBusy}
+                              onClick={() => handleVerifySite(s.id)}
+                              className="text-emerald-700 hover:underline font-medium"
+                            >
+                              Verify Domain
+                            </button>
+                          ) : null}
+                          <button
+                            disabled={actionBusy}
+                            onClick={() => handleToggleSite(s.id, s.isEnabled !== false)}
+                            className="text-slate-700 hover:underline font-medium"
+                          >
+                            {s.isEnabled !== false ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            disabled={actionBusy}
+                            onClick={() => handleDeleteSite(s.id)}
+                            className="text-red-700 hover:underline font-medium"
+                          >
+                            Remove
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        onClick={() => handleDeleteSite(s.id)}
-                        className="text-red-700 hover:underline font-medium"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -790,11 +957,25 @@ export function MerchantDashboardView({
                     Create Sandbox Payment Intent
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Generates an expiring hosted checkout session backed by BanglaQR Sandbox Simulation.
+                    Assigns an eligible receiving account and opens hosted checkout for TrxID submission.
                   </p>
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Channel</label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {enabledMethods.map((m) => (
+                      <option key={m.code} value={m.code}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Amount (BDT)</label>
                   <input
@@ -856,6 +1037,8 @@ export function MerchantDashboardView({
                       <th className="px-6 py-3 font-medium">Payment ID</th>
                       <th className="px-6 py-3 font-medium">Order Ref</th>
                       <th className="px-6 py-3 font-medium">Method</th>
+                      <th className="px-6 py-3 font-medium">Receiving Acc</th>
+                      <th className="px-6 py-3 font-medium">TrxID</th>
                       <th className="px-6 py-3 font-medium text-right">Amount</th>
                       <th className="px-6 py-3 font-medium">Status</th>
                       <th className="px-6 py-3 font-medium text-right">Checkout</th>
@@ -867,6 +1050,8 @@ export function MerchantDashboardView({
                         <td className="px-6 py-3 font-mono text-slate-900">{p.id}</td>
                         <td className="px-6 py-3 font-mono text-slate-600">{p.merchantOrderRef}</td>
                         <td className="px-6 py-3 text-slate-700 uppercase">{p.paymentMethod}</td>
+                        <td className="px-6 py-3 font-mono text-slate-600">{p.receivingAccountId || '—'}</td>
+                        <td className="px-6 py-3 font-mono text-slate-700">{p.submittedTrxId || '—'}</td>
                         <td className="px-6 py-3 font-mono tabular-nums text-right font-medium text-slate-900">
                           {p.currency} {p.amountDecimal}
                         </td>
@@ -935,9 +1120,35 @@ export function MerchantDashboardView({
           </div>
         ) : null}
 
-        {/* PAYMENT METHODS & BANGLAQR CONTRACT */}
+        {/* PAYMENT CHANNELS & BANGLAQR CONTRACT */}
         {activeTab === 'methods' && data ? (
           <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Supported Payment Channels & Verification Modes
+                </h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {data.paymentMethodConfigs.map((m) => (
+                  <div key={m.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-900">
+                        {m.displayName} <span className="font-mono text-slate-500">({m.code})</span>
+                      </div>
+                      <div className="text-slate-500 mt-0.5 max-w-2xl">{m.defaultInstructions}</div>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <span className="text-slate-600">
+                        {m.automaticVerificationAvailable ? 'Auto API' : 'Manual / Callback Ready'}
+                      </span>
+                      <StatusText status={m.isEnabled ? 'enabled' : 'disabled'} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
@@ -951,7 +1162,7 @@ export function MerchantDashboardView({
 
               <div className="space-y-3">
                 <h3 className="text-xs font-semibold text-slate-800">
-                  Authorized Acquiring Institution Requirements (Before Live Processing)
+                  Authorized Acquiring Institution Requirements (Before Live BanglaQR API)
                 </h3>
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
                   {data.banglaQrContract.acquiringRequirements.map((req) => (
@@ -1011,22 +1222,33 @@ export function MerchantDashboardView({
                   </div>
                 ) : (
                   filteredWebhooks.map((ep) => (
-                    <div key={ep.id} className="px-6 py-4 flex items-center justify-between gap-4 text-xs">
+                    <div key={ep.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
                       <div>
                         <div className="font-mono font-medium text-slate-900">{ep.url}</div>
                         <div className="text-slate-500 mt-0.5">
                           Secret hint: ••••{ep.signingSecretHint} · Events: {ep.events.join(', ')}
+                          {ep.rotatedAt ? ` · Rotated ${new Date(ep.rotatedAt).toLocaleDateString()}` : ''}
                         </div>
                       </div>
-                      <button
-                        onClick={async () => {
-                          await authedFetch(`/api/dashboard/webhooks/${ep.id}`, { method: 'DELETE' });
-                          await fetchBootstrap();
-                        }}
-                        className="text-red-700 hover:underline font-medium"
-                      >
-                        Remove
-                      </button>
+                      <div className="flex items-center gap-4 shrink-0">
+                        <button
+                          disabled={actionBusy}
+                          onClick={() => handleRotateWebhookSecret(ep.id)}
+                          className="text-slate-700 hover:underline font-medium"
+                        >
+                          Rotate Secret
+                        </button>
+                        <button
+                          disabled={actionBusy}
+                          onClick={async () => {
+                            await authedFetch(`/api/dashboard/webhooks/${ep.id}`, { method: 'DELETE' });
+                            await fetchBootstrap();
+                          }}
+                          className="text-red-700 hover:underline font-medium"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -1042,21 +1264,37 @@ export function MerchantDashboardView({
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
                     <tr>
                       <th className="px-6 py-3 font-medium">Delivery ID</th>
+                      <th className="px-6 py-3 font-medium">Attempt</th>
                       <th className="px-6 py-3 font-medium">HTTP Status</th>
                       <th className="px-6 py-3 font-medium">Status</th>
                       <th className="px-6 py-3 font-medium">Response Snippet</th>
+                      <th className="px-6 py-3 font-medium text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {data.webhookDeliveries.map((d) => (
                       <tr key={d.id}>
                         <td className="px-6 py-3 font-mono">{d.id}</td>
+                        <td className="px-6 py-3 font-mono tabular-nums">#{d.attemptNumber}</td>
                         <td className="px-6 py-3 font-mono tabular-nums">{d.httpStatus ?? '—'}</td>
                         <td className="px-6 py-3">
                           <StatusText status={d.deliveryStatus} />
                         </td>
                         <td className="px-6 py-3 text-slate-600 truncate max-w-xs">
                           {d.responseBodySnippet || '—'}
+                        </td>
+                        <td className="px-6 py-3 text-right">
+                          {d.deliveryStatus === 'failed' ? (
+                            <button
+                              disabled={actionBusy}
+                              onClick={() => handleRetryDelivery(d.id)}
+                              className="text-emerald-700 hover:underline font-medium"
+                            >
+                              Retry
+                            </button>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1168,10 +1406,10 @@ export function MerchantDashboardView({
             <div className="bg-white border border-slate-200 rounded-xl p-6 flex items-center justify-between gap-4">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Ledger & Provider Reconciliation
+                  Ledger & Verification Evidence Reconciliation
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Verifies internal settled payment records against provider adapter transaction evidence.
+                  Compares settled payment records against verification evidence across all channels.
                 </p>
               </div>
               <button
@@ -1190,9 +1428,9 @@ export function MerchantDashboardView({
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
                     <tr>
                       <th className="px-6 py-3 font-medium">Record ID</th>
-                      <th className="px-6 py-3 font-medium">Provider</th>
+                      <th className="px-6 py-3 font-medium">Channel</th>
                       <th className="px-6 py-3 font-medium text-right">Internal Total</th>
-                      <th className="px-6 py-3 font-medium text-right">Provider Total</th>
+                      <th className="px-6 py-3 font-medium text-right">Verified Total</th>
                       <th className="px-6 py-3 font-medium text-right">Discrepancy</th>
                       <th className="px-6 py-3 font-medium">Status</th>
                     </tr>

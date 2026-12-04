@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock, AlertTriangle, XCircle, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Clock, AlertTriangle, XCircle, RotateCcw, SearchCheck } from 'lucide-react';
 
 export function StatusText({ status, simulated }: { status: string; simulated?: boolean }) {
   const s = status.toLowerCase();
@@ -6,19 +6,48 @@ export function StatusText({ status, simulated }: { status: string; simulated?: 
   let colorClass = 'text-slate-700';
   let Icon = Clock;
 
-  if (s === 'succeeded' || s === 'active' || s === 'delivered' || s === 'matched') {
+  if (
+    s === 'succeeded' ||
+    s === 'active' ||
+    s === 'delivered' ||
+    s === 'matched' ||
+    s === 'verified' ||
+    s === 'approved' ||
+    s === 'passed' ||
+    s === 'enabled' ||
+    s === 'configured' ||
+    s === 'completed'
+  ) {
     colorClass = 'text-emerald-700';
     Icon = CheckCircle2;
-  } else if (s === 'pending' || s === 'processing' || s === 'open' || s === 'sandbox_only' || s === 'pending_acquirer') {
+  } else if (s === 'submitted' || s === 'verifying' || s === 'under_review' || s === 'manual_workflow') {
+    colorClass = 'text-blue-700';
+    Icon = SearchCheck;
+  } else if (
+    s === 'pending' ||
+    s === 'processing' ||
+    s === 'open' ||
+    s === 'sandbox_only' ||
+    s === 'pending_acquirer' ||
+    s === 'inconclusive' ||
+    s === 'claimed' ||
+    s === 'not_configured'
+  ) {
     colorClass = 'text-amber-700';
     Icon = Clock;
   } else if (s === 'refunded' || s === 'partially_refunded') {
     colorClass = 'text-slate-800';
     Icon = RotateCcw;
-  } else if (s === 'failed' || s === 'revoked' || s === 'suspended' || s === 'discrepancy') {
+  } else if (
+    s === 'failed' ||
+    s === 'revoked' ||
+    s === 'suspended' ||
+    s === 'discrepancy' ||
+    s === 'rejected'
+  ) {
     colorClass = 'text-red-700';
     Icon = XCircle;
-  } else if (s === 'cancelled' || s === 'expired') {
+  } else if (s === 'cancelled' || s === 'expired' || s === 'disabled' || s === 'released') {
     colorClass = 'text-slate-500';
     Icon = AlertTriangle;
   }
