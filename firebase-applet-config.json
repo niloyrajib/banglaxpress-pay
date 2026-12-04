@@ -1,11 +1,18 @@
-{
-  "projectId": "hypnagogic-reference-3nn32",
-  "appId": "1:575877035660:web:a911f36b0ed4913f946da9",
-  "apiKey": "AIzaSyC4UwsbI8XTxfq6fcZB18HfWDTlOiKPjX4",
-  "authDomain": "hypnagogic-reference-3nn32.firebaseapp.com",
-  "storageBucket": "hypnagogic-reference-3nn32.firebasestorage.app",
-  "messagingSenderId": "575877035660",
-  "measurementId": "",
-  "oAuthClientId": "575877035660-7snm6grctpje2dam3ogqioai1neul2bl.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
-}
+// Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+const firebaseConfig = {
+  apiKey: "AIzaSyC0uigVk738hQ2cj9Wj4K9SgKCxtr1c3YE",
+  authDomain: "fir-demo-ad1a9.firebaseapp.com",
+  databaseURL: "https://fir-demo-ad1a9.firebaseio.com",
+  projectId: "fir-demo-ad1a9",
+  storageBucket: "fir-demo-ad1a9.firebasestorage.app",
+  messagingSenderId: "552903268082",
+  appId: "1:552903268082:web:b035ae4b0235b1701a626b"
+};
+
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
