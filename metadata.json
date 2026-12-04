@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "BanglaXpress PAY",
+  "description": "Independent payment gateway platform with merchant API, BanglaQR provider adapter framework, hosted checkout, merchant dashboard, admin console, and OpenAPI 3.1 documentation.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

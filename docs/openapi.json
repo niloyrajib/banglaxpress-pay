@@ -1,0 +1,145 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BanglaXpress PAY Public Payment API",
+    "version": "1.0.0",
+    "description": "Independent payment gateway REST API for BanglaXpress PAY. Supports payment intent creation with idempotency, hosted checkout sessions, independent provider verification, refunds, transaction ledgers, and BanglaQR sandbox simulation."
+  },
+  "servers": [
+    {
+      "url": "https://api.banglaxpress.com/v1",
+      "description": "Production API Base URL"
+    },
+    {
+      "url": "/api/v1",
+      "description": "Local & Sandbox Gateway API"
+    }
+  ],
+  "security": [
+    {
+      "BearerApiKey": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerApiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Merchant API secret key: bxpay_test_<secret> or bxpay_live_<secret>"
+      }
+    },
+    "schemas": {
+      "CreatePaymentRequest": {
+        "type": "object",
+        "required": ["amount", "currency", "merchantOrderRef", "customer", "returnUrl", "cancelUrl"],
+        "properties": {
+          "amount": { "type": "number", "example": 1250.0 },
+          "currency": { "type": "string", "enum": ["BDT"] },
+          "merchantOrderRef": { "type": "string", "example": "ORD-2026-10042" },
+          "paymentMethod": { "type": "string", "enum": ["banglaqr"], "default": "banglaqr" },
+          "description": { "type": "string", "example": "Order #10042" },
+          "originDomain": { "type": "string", "example": "shop.example.com" },
+          "returnUrl": { "type": "string", "format": "uri" },
+          "cancelUrl": { "type": "string", "format": "uri" },
+          "customer": {
+            "type": "object",
+            "required": ["name", "email"],
+            "properties": {
+              "name": { "type": "string" },
+              "email": { "type": "string", "format": "email" },
+              "phone": { "type": "string" }
+            }
+          }
+        }
+      },
+      "RefundRequest": {
+        "type": "object",
+        "properties": {
+          "amount": { "type": "number", "description": "Optional partial refund amount in BDT. Defaults to full remaining balance." },
+          "reason": { "type": "string", "example": "Customer requested cancellation" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/payments": {
+      "post": {
+        "summary": "Create payment intent & hosted checkout session",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreatePaymentRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Payment created with hosted checkout URL and expiring session token" },
+          "403": { "description": "Unauthorized domain or live processing disabled" },
+          "409": { "description": "Idempotency key conflict or duplicate merchantOrderRef" }
+        }
+      }
+    },
+    "/payments/{id}": {
+      "get": {
+        "summary": "Retrieve payment details",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Payment resource" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/payments/{id}/status": {
+      "get": {
+        "summary": "Verify payment status",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Authoritative payment status" } }
+      }
+    },
+    "/payments/{id}/cancel": {
+      "post": {
+        "summary": "Cancel an unpaid payment intent",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Payment cancelled" } }
+      }
+    },
+    "/payments/{id}/refund": {
+      "post": {
+        "summary": "Refund a succeeded payment (full or partial)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RefundRequest" }
+            }
+          }
+        },
+        "responses": { "201": { "description": "Refund processed" } }
+      }
+    },
+    "/transactions": {
+      "get": {
+        "summary": "List immutable payment transaction ledger events",
+        "responses": { "200": { "description": "Transaction ledger entries" } }
+      }
+    },
+    "/providers": {
+      "get": {
+        "summary": "List supported payment providers and BanglaQR integration contract",
+        "responses": { "200": { "description": "Provider catalog" } }
+      }
+    },
+    "/account": {
+      "get": {
+        "summary": "Retrieve authenticated merchant account and API environment",
+        "responses": { "200": { "description": "Merchant account summary" } }
+      }
+    }
+  }
+}
